@@ -1,0 +1,47 @@
+[workspace]
+resolver = "3"
+members = ["crates/v2lite-link", "crates/v2lite-runtime", "crates/v2lite"]
+# gpui 0.2.2, vendored (vendor/gpui/KIL.md origin): a dependency, not a member.
+exclude = ["vendor"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["timwuhaotian"]
+repository = "https://github.com/timwuhaotian/v2lite-desktop"
+rust-version = "1.94"
+publish = false
+
+[workspace.dependencies]
+v2lite-link = { path = "crates/v2lite-link" }
+v2lite-runtime = { path = "crates/v2lite-runtime" }
+# Exact pin: vendored copy, pre-1.0 API churn.
+gpui = "=0.2.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+anyhow = "1"
+log = "0.4"
+env_logger = "0.11"
+base64 = "0.22"
+percent-encoding = "2"
+
+[patch.crates-io]
+gpui = { path = "vendor/gpui" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+redundant_clone = "deny"
+large_enum_variant = "deny"
+needless_collect = "deny"
+
+[profile.release]
+lto = "thin"

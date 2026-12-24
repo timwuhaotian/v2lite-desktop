@@ -1,0 +1,15 @@
+[package]
+name = "v2lite-link"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+base64.workspace = true
+percent-encoding.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+
+[lints]
+workspace = true
