@@ -4849,9 +4849,10 @@ dependencies = [
 
 [[package]]
 name = "v2lite"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
+ "embed-resource",
  "env_logger",
  "gpui",
  "log",
@@ -4861,7 +4862,7 @@ dependencies = [
 
 [[package]]
 name = "v2lite-link"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -4872,7 +4873,7 @@ dependencies = [
 
 [[package]]
 name = "v2lite-runtime"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "log",
  "serde",

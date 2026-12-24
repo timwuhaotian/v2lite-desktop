@@ -1,44 +1,56 @@
-//! 玻璃面：面板与内缘亮线，液态玻璃的基本材质。
+//! 面板与控件共用的玻璃材质。
 
-use gpui::{Div, div, px, prelude::*};
+use gpui::{BoxShadow, Div, FontWeight, Stateful, div, point, prelude::*, px, rgba};
 
-/// 一块玻璃面板：柔光填充 + 1px 内缘亮线 + 软阴影。内容直接 `.child(…)` 追加。
+use crate::theme;
+
+pub fn lift() -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: rgba(0x3448_7620).into(),
+        offset: point(px(0.), px(6.)),
+        blur_radius: px(18.),
+        spread_radius: px(-3.),
+    }]
+}
+
 pub fn panel() -> Div {
     div()
         .relative()
-        .overflow_hidden()
-        .rounded_2xl()
-        .bg(crate::theme::glass())
-        .shadow_lg()
+        .rounded(px(20.))
+        .bg(theme::glass())
+        .shadow(lift())
         .border_1()
-        .border_color(crate::theme::edge_light())
-        .child(edges())
+        .border_color(theme::edge_light())
 }
 
-/// 面板内缘：顶亮底暗两根发丝线，横向内缩避开圆角。
-pub fn edges() -> Div {
+pub fn button(id: &'static str, primary: bool) -> Stateful<Div> {
     div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .w_full()
-        .h_full()
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left(px(12.))
-                .right(px(12.))
-                .h(px(1.))
-                .bg(crate::theme::edge_light()),
-        )
-        .child(
-            div()
-                .absolute()
-                .bottom_0()
-                .left(px(12.))
-                .right(px(12.))
-                .h(px(1.))
-                .bg(crate::theme::edge_dark()),
-        )
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .cursor_pointer()
+        .rounded_full()
+        .border_1()
+        .h(px(38.))
+        .px(px(20.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(13.))
+        .when(primary, |b| {
+            b.bg(theme::accent())
+                .border_color(theme::accent())
+                .text_color(gpui::white())
+                .shadow(lift())
+                .hover(|s| s.bg(rgba(0x393C_D4FF)))
+                .active(|s| s.bg(rgba(0x3134_B6FF)))
+        })
+        .when(!primary, |b| {
+            b.bg(theme::glass_strong())
+                .border_color(theme::edge_dark())
+                .text_color(theme::ink())
+                .hover(|s| s.bg(gpui::white()))
+                .active(|s| s.bg(rgba(0xE0E6_F9FF)))
+        })
+        .focus(|s| s.border_color(theme::ink()).border_2())
 }

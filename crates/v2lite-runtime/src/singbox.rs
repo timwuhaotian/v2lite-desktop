@@ -1,7 +1,7 @@
 //! 定位 sing-box 可执行文件。
 //!
 //! 顺序：环境变量 `V2LITE_SINGBOX` → 可执行文件同目录 `bin/sing-box(.exe)`
-//! → `~/.v2lite/bin/` → `PATH`。
+//! → 安装包内核目录 → `~/.v2lite/bin/` → `PATH`。
 
 use std::fs::File;
 use std::path::PathBuf;
@@ -28,6 +28,17 @@ pub(crate) fn find_singbox() -> Result<PathBuf, RuntimeError> {
         let candidate = dir.join("bin").join(EXE_NAME);
         if candidate.is_file() {
             return Ok(candidate);
+        }
+        #[cfg(target_os = "macos")]
+        if dir.ends_with("Contents/MacOS") {
+            let bundled = dir.join("../Resources/bin").join(EXE_NAME);
+            if bundled.is_file() {
+                return Ok(bundled);
+            }
+        }
+        #[cfg(windows)]
+        if dir.join(EXE_NAME).is_file() {
+            return Ok(dir.join(EXE_NAME));
         }
     }
 
