@@ -18,7 +18,7 @@ use crate::singbox;
 use crate::store;
 
 const CONFIG_FILE: &str = "config.json";
-const HELPER_WAIT: Duration = Duration::from_secs(60);
+const HELPER_WAIT: Duration = Duration::from_secs(5);
 
 /// 隧道状态。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,7 +113,7 @@ fn start_inner(node: &Node) -> Result<(), RuntimeError> {
     let config_path = dir.join(CONFIG_FILE);
     fs::write(&config_path, config::build_config(node)?)?;
 
-    let mut client = ensure_helper(&dir)?;
+    let client = ensure_helper(&dir)?;
     let response = client.start(&config_path)?;
     if response.ok {
         Ok(())
@@ -130,7 +130,7 @@ fn stop_inner() -> Result<(), RuntimeError> {
     let Some(info) = helper::read_helper_info(&dir) else {
         return Ok(());
     };
-    let Ok(mut client) = HelperClient::connect(&info) else {
+    let Ok(client) = HelperClient::connect(&info) else {
         return Ok(());
     };
     let response = client.stop()?;
@@ -148,7 +148,7 @@ fn quit_helper() -> Result<(), RuntimeError> {
     let Some(info) = helper::read_helper_info(&dir) else {
         return Ok(());
     };
-    if let Ok(mut client) = HelperClient::connect(&info) {
+    if let Ok(client) = HelperClient::connect(&info) {
         let _ = client.quit();
     }
     let _ = fs::remove_file(dir.join(helper::HELPER_FILE));
@@ -157,10 +157,7 @@ fn quit_helper() -> Result<(), RuntimeError> {
 
 /// 复用已在跑的 helper；否则提权拉起一个并等待就绪（等用户输密码）。
 fn ensure_helper(dir: &Path) -> Result<HelperClient, RuntimeError> {
-    if let Some(info) = helper::read_helper_info(dir)
-        && let Ok(mut client) = HelperClient::connect(&info)
-        && client.ping().unwrap_or(false)
-    {
+    if let Some(client) = HelperClient::ready(dir) {
         return Ok(client);
     }
 
@@ -169,14 +166,11 @@ fn ensure_helper(dir: &Path) -> Result<HelperClient, RuntimeError> {
 
     let deadline = Instant::now() + HELPER_WAIT;
     loop {
-        if let Some(info) = helper::read_helper_info(dir)
-            && let Ok(mut client) = HelperClient::connect(&info)
-            && client.ping().unwrap_or(false)
-        {
+        if let Some(client) = HelperClient::ready(dir) {
             return Ok(client);
         }
         if Instant::now() >= deadline {
-            return Err(RuntimeError::HelperNotElevated);
+            return Err(RuntimeError::HelperNotReady);
         }
         thread::sleep(Duration::from_millis(200));
     }

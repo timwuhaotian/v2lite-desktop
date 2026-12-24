@@ -203,7 +203,7 @@ pub(crate) fn spawn_elevated_helper(dir: &Path) -> Result<(), RuntimeError> {
 #[cfg(target_os = "macos")]
 fn spawn_elevated(exe: &Path, dir: &Path) -> Result<(), RuntimeError> {
     let inner = format!(
-        "nohup {} --elevated-helper --config-dir {} >/dev/null 2>&1 &",
+        "trap '' HUP; {} --elevated-helper --config-dir {} </dev/null >/dev/null 2>&1 &",
         sh_quote(&exe.display().to_string()),
         sh_quote(&dir.display().to_string()),
     );
@@ -211,7 +211,7 @@ fn spawn_elevated(exe: &Path, dir: &Path) -> Result<(), RuntimeError> {
         "do shell script \"{}\" with administrator privileges",
         applescript_quote(&inner),
     );
-    let status = Command::new("osascript")
+    let status = Command::new("/usr/bin/osascript")
         .arg("-e")
         .arg(script)
         .status()
@@ -271,32 +271,40 @@ pub(crate) struct HelperClient {
 
 impl HelperClient {
     pub(crate) fn connect(info: &HelperInfo) -> std::io::Result<Self> {
-        let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, info.port))?;
+        let address = (Ipv4Addr::LOCALHOST, info.port).into();
+        let stream = TcpStream::connect_timeout(&address, Duration::from_secs(1))?;
         stream.set_read_timeout(Some(Duration::from_secs(15)))?;
         stream.set_write_timeout(Some(Duration::from_secs(15)))?;
         Ok(Self { stream, token: info.token.clone() })
     }
 
-    pub(crate) fn ping(&mut self) -> Result<bool, RuntimeError> {
-        Ok(self.request("ping", None)?.ok)
+    pub(crate) fn ready(dir: &Path) -> Option<Self> {
+        let info = read_helper_info(dir)?;
+        let probe = Self::connect(&info).ok()?;
+        probe.stream.set_read_timeout(Some(Duration::from_secs(1))).ok()?;
+        let response = probe.request("ping", None).ok()?;
+        if !response.ok {
+            return None;
+        }
+        Self::connect(&info).ok()
     }
 
-    pub(crate) fn start(&mut self, config_path: &Path) -> Result<Response, RuntimeError> {
+    pub(crate) fn start(self, config_path: &Path) -> Result<Response, RuntimeError> {
         self.request("start", Some(&config_path.display().to_string()))
     }
 
-    pub(crate) fn stop(&mut self) -> Result<Response, RuntimeError> {
+    pub(crate) fn stop(self) -> Result<Response, RuntimeError> {
         self.request("stop", None)
     }
 
-    pub(crate) fn quit(&mut self) -> Result<Response, RuntimeError> {
+    pub(crate) fn quit(self) -> Result<Response, RuntimeError> {
         self.request("quit", None)
     }
 
-    fn request(&mut self, cmd: &str, config_path: Option<&str>) -> Result<Response, RuntimeError> {
+    fn request(mut self, cmd: &str, config_path: Option<&str>) -> Result<Response, RuntimeError> {
         let request = Request {
             cmd: cmd.to_string(),
-            token: self.token.clone(),
+            token: self.token,
             config_path: config_path.map(str::to_string),
         };
         let mut line = serde_json::to_string(&request)
@@ -326,4 +334,31 @@ pub(crate) fn tail_error_log(path: &Path) -> String {
     let chars: Vec<char> = text.chars().collect();
     let start = chars.len().saturating_sub(300);
     chars[start..].iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ready_client_can_send_a_command_after_ping() -> Result<(), RuntimeError> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let info = HelperInfo {
+            port: listener.local_addr()?.port(),
+            token: generate_token(),
+            pid: std::process::id(),
+        };
+        let dir = std::env::temp_dir().join(format!("v2lite-helper-{}-{}", info.pid, info.port));
+        fs::create_dir(&dir)?;
+        write_helper_info(&dir.join(HELPER_FILE), &info)?;
+        let server_dir = dir.clone();
+        let server = std::thread::spawn(move || {
+            serve(&listener, &info.token, &server_dir, &mut None);
+        });
+        let client = HelperClient::ready(&dir).ok_or(RuntimeError::HelperNotReady)?;
+        assert!(client.quit()?.ok);
+        assert!(server.join().is_ok());
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
 }

@@ -216,6 +216,7 @@ impl AppView {
                     }
                     .map_err(|e| match e {
                         RuntimeError::HelperNotElevated => "请重试，并在系统弹窗中允许管理员授权",
+                        RuntimeError::HelperNotReady => "后台服务未就绪，请退出并重新打开 v2lite",
                         RuntimeError::SingBoxNotFound => "缺少连接组件，请重新安装 v2lite",
                         RuntimeError::Config(_) => "配置无法使用，请重新导入分享链接",
                         RuntimeError::Store(_) => "无法保存配置，请检查文件夹权限",

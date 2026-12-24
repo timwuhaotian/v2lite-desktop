@@ -19,16 +19,20 @@ pub(crate) fn build_config_value(node: &v2lite_link::Node) -> Result<Value, Runt
     let mut proxy = node_to_outbound(node)?;
     proxy["tag"] = json!("proxy");
 
+    let mut tun = json!({
+        "type": "tun",
+        "tag": "tun-in",
+        "address": ["198.18.0.1/30"],
+        "auto_route": true,
+        "strict_route": true,
+        "stack": "system"
+    });
+    if !cfg!(target_os = "macos") {
+        tun["interface_name"] = json!("v2lite-tun");
+    }
+
     Ok(json!({
-        "inbounds": [{
-            "type": "tun",
-            "tag": "tun-in",
-            "interface_name": "v2lite-tun",
-            "address": ["198.18.0.1/30"],
-            "auto_route": true,
-            "strict_route": true,
-            "stack": "system"
-        }],
+        "inbounds": [tun],
         "outbounds": [proxy, {"type": "direct", "tag": "direct"}],
         "route": {
             "auto_detect_interface": true,
@@ -71,11 +75,10 @@ mod tests {
         }));
 
         let config = build_config_value(&node).unwrap_or(Value::Null);
-        let expected = json!({
+        let mut expected = json!({
             "inbounds": [{
                 "type": "tun",
                 "tag": "tun-in",
-                "interface_name": "v2lite-tun",
                 "address": ["198.18.0.1/30"],
                 "auto_route": true,
                 "strict_route": true,
@@ -96,6 +99,9 @@ mod tests {
                 "final": "proxy"
             }
         });
+        if !cfg!(target_os = "macos") {
+            expected["inbounds"][0]["interface_name"] = json!("v2lite-tun");
+        }
         assert_eq!(config, expected);
     }
 
@@ -110,6 +116,9 @@ mod tests {
 
         let inbound = &config["inbounds"][0];
         assert_eq!(inbound["type"], json!("tun"));
+        #[cfg(target_os = "macos")]
+        assert!(inbound.get("interface_name").is_none());
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(inbound["interface_name"], json!("v2lite-tun"));
         assert_eq!(inbound["address"], json!(["198.18.0.1/30"]));
         assert_eq!(inbound["auto_route"], json!(true));

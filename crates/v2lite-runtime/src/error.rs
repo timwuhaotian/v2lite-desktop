@@ -11,6 +11,8 @@ pub enum RuntimeError {
     Config(String),
     #[error("未完成管理员授权，无法开启全局上网。请在系统弹窗中输入管理员密码。")]
     HelperNotElevated,
+    #[error("后台服务未就绪，请退出并重新打开 v2lite。")]
+    HelperNotReady,
     #[error("与后台服务通信失败：{0}")]
     Helper(String),
     #[error(transparent)]
