@@ -4849,7 +4849,7 @@ dependencies = [
 
 [[package]]
 name = "v2lite"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "anyhow",
  "cocoa",
@@ -4867,7 +4867,7 @@ dependencies = [
 
 [[package]]
 name = "v2lite-link"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "anyhow",
  "base64",
@@ -4878,7 +4878,7 @@ dependencies = [
 
 [[package]]
 name = "v2lite-runtime"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "log",
  "serde",
