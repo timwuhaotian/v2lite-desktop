@@ -341,8 +341,24 @@ where
     let name = name.to_string_lossy();
     let new = parent.join(format!(".{name}.new"));
     let old = parent.join(format!(".{name}.old"));
-    for leftover in [&new, &old] {
-        let _ = fs::remove_dir_all(leftover);
+    // `.new` 只是更新副本可以清；`.old` 可能是上次回滚失败留下的唯一旧包备份，绝不盲删。
+    let _ = fs::remove_dir_all(&new);
+    if old.exists() {
+        if bundle.exists() {
+            // 原包与遗留备份同时存在，来源不明：两个都保留，拒绝换包。
+            return Err(format!(
+                "发现上次更新遗留的备份 {}，为避免误删备份已停止换包（当前应用包未改动）",
+                old.display()
+            ));
+        }
+        // 上次原包已被移到 .old 却没换回去：先把它安全还原，再谈本次升级。
+        if let Err(err) = rename(&old, bundle) {
+            return Err(format!(
+                "上次更新留下的原包备份未能恢复，已原样保留在 {}（{err}），拒绝继续换包",
+                old.display()
+            ));
+        }
+        log::info!("restored leftover backup to {}", bundle.display());
     }
     if let Err(err) = run("/usr/bin/ditto", &[staged.as_os_str(), new.as_os_str()]) {
         let _ = fs::remove_dir_all(&new);
@@ -1149,6 +1165,112 @@ mod tests {
             Err(err) => assert!(err.contains(".v2lite.app.old"), "报错应告知备份路径: {err}"),
             Ok(()) => panic!("应当报错"),
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_should_recover_leftover_backup_on_cross_run_retry() {
+        let dir = scratch("retry-recover");
+        let apps = dir.join("apps");
+        let bundle = apps.join("v2lite.app");
+        let old = apps.join(".v2lite.app.old");
+        let staged1 = dir.join("cache1").join("v2lite.app");
+        fake_app(&bundle, "only-old-copy");
+        fake_app(&staged1, "first-attempt");
+
+        // 第一次换包：原包被移到 .old 后，新旧两次改名都失败，留下 .old 唯一备份。
+        let first = install_checked(
+            &staged1,
+            &bundle,
+            |_| Ok(()),
+            |from: &Path, to: &Path| {
+                let name = from
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                if name == ".v2lite.app.new" || name == ".v2lite.app.old" {
+                    return Err(std::io::Error::other("disk error"));
+                }
+                fs::rename(from, to)
+            },
+        );
+        assert!(first.is_err());
+        assert!(!bundle.exists(), "第一次失败后原包在 .old 里");
+        assert_eq!(fake_app_version(&old), "only-old-copy");
+
+        // 跨次重试（真实 fs::rename）：应先把 .old 还原回原名，再正常完成换包。
+        let staged2 = dir.join("cache2").join("v2lite.app");
+        fake_app(&staged2, "second-attempt");
+        let second = install_checked(
+            &staged2,
+            &bundle,
+            |_| Ok(()),
+            |from: &Path, to: &Path| fs::rename(from, to),
+        );
+        assert_eq!(second, Ok(()), "先安全还原旧备份后应能正常完成换包");
+        assert_eq!(fake_app_version(&bundle), "second-attempt");
+        assert!(!old.exists(), "换包成功后旧备份已清理");
+        assert!(!apps.join(".v2lite.app.new").exists(), "不该留下 .new");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_should_refuse_retry_and_keep_backup_when_restore_still_fails() {
+        let dir = scratch("retry-refuse");
+        let apps = dir.join("apps");
+        let bundle = apps.join("v2lite.app");
+        let old = apps.join(".v2lite.app.old");
+        fs::create_dir_all(&apps).unwrap_or_else(|e| panic!("建目录失败: {e}"));
+        fake_app(&old, "only-old-copy");
+        let staged = dir.join("cache").join("v2lite.app");
+        fake_app(&staged, "new-copy");
+
+        // 重试时 .old 改名仍然失败：必须拒绝换包，唯一备份一个字节都不动。
+        let res = install_checked(
+            &staged,
+            &bundle,
+            |_| Ok(()),
+            |from: &Path, to: &Path| {
+                if from.file_name().is_some_and(|n| n == ".v2lite.app.old") {
+                    return Err(std::io::Error::other("persistent disk error"));
+                }
+                fs::rename(from, to)
+            },
+        );
+        assert!(res.is_err(), "备份无法恢复时必须拒绝安装");
+        assert!(!bundle.exists(), "拒绝安装时不能凭空生成半成品");
+        assert_eq!(
+            fake_app_version(&old),
+            "only-old-copy",
+            "唯一备份必须原封不动保留"
+        );
+        assert_eq!(fake_app_version(&staged), "new-copy");
+        assert!(
+            !apps.join(".v2lite.app.new").exists(),
+            "拒绝安装不留新包副本"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_should_refuse_and_keep_both_when_backup_and_bundle_both_exist() {
+        let dir = scratch("retry-both");
+        let apps = dir.join("apps");
+        let bundle = apps.join("v2lite.app");
+        let old = apps.join(".v2lite.app.old");
+        fake_app(&bundle, "current-app");
+        fake_app(&old, "leftover-backup");
+        let staged = dir.join("cache").join("v2lite.app");
+        fake_app(&staged, "new-copy");
+
+        let res = install_checked(
+            &staged,
+            &bundle,
+            |_| Ok(()),
+            |from: &Path, to: &Path| fs::rename(from, to),
+        );
+        assert!(res.is_err(), "原包与遗留备份并存时应拒绝换包");
+        assert_eq!(fake_app_version(&bundle), "current-app");
+        assert_eq!(fake_app_version(&old), "leftover-backup");
         let _ = fs::remove_dir_all(&dir);
     }
 }
