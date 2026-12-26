@@ -7,8 +7,21 @@ use crate::import;
 actions!(
     v2lite,
     [
-        Toggle, OpenImport, Commit, CloseSheet, Next, Previous, Minimize, Close, Help, About, Hide,
-        HideOthers, ShowAll, Quit
+        Toggle,
+        OpenImport,
+        Commit,
+        CloseSheet,
+        Next,
+        Previous,
+        Minimize,
+        Close,
+        Help,
+        About,
+        Hide,
+        HideOthers,
+        ShowAll,
+        Quit,
+        CheckUpdate
     ]
 );
 
@@ -64,6 +77,7 @@ pub fn install(cx: &mut App) {
                 MenuItem::action("切换连接", Toggle),
                 MenuItem::separator(),
                 MenuItem::action("粘贴配置…", OpenImport),
+                MenuItem::action("检查更新…", CheckUpdate),
             ],
         },
         Menu {
@@ -92,6 +106,10 @@ pub fn install(cx: &mut App) {
 pub fn about(_: &About, window: &mut Window, cx: &mut App) {
     let version = concat!("版本 ", env!("CARGO_PKG_VERSION"));
     drop(window.prompt(PromptLevel::Info, "v2lite", Some(version), &["好"], cx));
+}
+
+pub fn check_update(_: &CheckUpdate, window: &mut Window, cx: &mut App) {
+    crate::update::check_from_menu(window, cx);
 }
 
 pub fn help(_: &Help, window: &mut Window, cx: &mut App) {

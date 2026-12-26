@@ -149,6 +149,8 @@ components:
 
 macOS 菜单栏为 v2lite、连接、编辑、窗口、帮助。菜单与快捷键分发同一组操作。⌘K 切换、⌘I 打开导入、⌘V 粘贴、⌘Enter 确认，Windows 改用 Ctrl。Tab / Shift+Tab 切换焦点，Esc 取消导入。
 
+macOS 状态栏另有 `NSStatusItem`（`tray.rs`，objc 直调 AppKit）：品牌 V 标 + 切换连接 / 节点单选 / 检查更新 / 打开 / 退出菜单。菜单动作经 channel 交给 gpui 任务串行处理（不轮询、不重入菜单跟踪）；菜单只在状态签名变化时重建，主窗口与菜单互相同步。自动更新（`update.rs`）参照 Kil 流程：读 `releases/latest.toml`（`version`/`sha256`/`url`）→ curl 下载 zip → SHA-256 + Developer ID 团队（`43VLF3KTFZ`）+ `spctl` 公证校验 → 就绪包暂存缓存目录，退出时原子换包并 `lsregister`；ad-hoc 或校验不符一律拒绝。
+
 ## 图形来源
 
 - `scripts/draw-icon.rs` 原创折叠玻璃 V。`scripts/make-icon.sh` 离线生成 `resources/AppIcon-1024.png`、`AppIcon.icns`、`AppIcon.ico` 及无底座 `brand.png`。

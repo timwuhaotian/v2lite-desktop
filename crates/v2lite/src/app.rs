@@ -6,11 +6,15 @@ mod view;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gpui::{Context, Entity, FocusHandle, ScrollHandle, Task, Window};
+use futures::StreamExt;
+use gpui::{AppContext, Context, Entity, FocusHandle, ScrollHandle, Task, Window};
 use v2lite_link::{Node, parse_links};
 use v2lite_runtime::{RuntimeError, Store, TunnelManager, tcp_ping};
 
 use crate::import::ImportField;
+#[cfg(target_os = "macos")]
+use crate::tray::TrayMsg;
+use crate::tray::{self, TrayModel};
 
 #[derive(PartialEq)]
 enum Phase {
@@ -79,6 +83,8 @@ impl AppView {
         };
         view.scroll.scroll_to_item(selected);
         view.start_pings(cx);
+        #[cfg(target_os = "macos")]
+        Self::start_tray(cx);
         cx.on_window_closed(|cx| cx.quit()).detach();
         let tunnel = Arc::clone(&view.tunnel);
         // 菜单退出与关闭窗口共用清理路径。
@@ -86,6 +92,7 @@ impl AppView {
             if let Ok(mut mgr) = tunnel.lock() {
                 let _ = mgr.stop();
             }
+            crate::tray::shutdown();
             std::future::ready(())
         })
         .detach();
@@ -160,9 +167,89 @@ impl AppView {
     fn toggle_power(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.nodes.is_empty() {
             self.open_import(window, cx);
-        } else if self.phase != Phase::Stopping {
+        } else {
+            self.toggle_connection(cx);
+        }
+    }
+
+    /// 只管开关，不弹导入面板（菜单栏用）。
+    fn toggle_connection(&mut self, cx: &mut Context<Self>) {
+        if self.phase != Phase::Stopping {
             self.request_power(matches!(self.phase, Phase::Off | Phase::Failed(_)), cx);
         }
+    }
+
+    /// 菜单栏图标：建一次；菜单动作经 channel 送达，收一条处理一条
+    /// （不轮询，也不在菜单跟踪期间重入 gpui）。
+    #[cfg(target_os = "macos")]
+    fn start_tray(cx: &mut Context<Self>) {
+        let (tx, mut rx) = futures::channel::mpsc::unbounded();
+        tray::attach(tx);
+        cx.spawn(async move |this, cx| {
+            // 等应用完成启动后再建状态栏图标：过早创建时 macOS 27 的场景化状态项
+            // 窗口高度为 0，不会排进菜单栏。
+            cx.background_executor()
+                .timer(Duration::from_millis(1500))
+                .await;
+            let alive = this
+                .update(cx, |this, _cx| {
+                    tray::install();
+                    this.sync_tray();
+                })
+                .is_ok();
+            if !alive {
+                return;
+            }
+            while let Some(msg) = rx.next().await {
+                let alive = this
+                    .update(cx, |this, cx| {
+                        this.apply_tray(&[msg], cx);
+                        this.sync_tray();
+                    })
+                    .is_ok();
+                if !alive {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn apply_tray(&mut self, msgs: &[TrayMsg], cx: &mut Context<Self>) {
+        for msg in msgs {
+            match msg {
+                TrayMsg::Toggle => self.toggle_connection(cx),
+                TrayMsg::Select(index) => self.select_node(*index, cx),
+                TrayMsg::CheckUpdate => crate::update::check_from_tray(cx),
+                TrayMsg::Show => {
+                    tray::unhide_app();
+                    cx.activate(true);
+                    for handle in cx.windows() {
+                        let _ = cx.update_window(handle, |_, window, _| window.activate_window());
+                    }
+                }
+                TrayMsg::Quit => cx.quit(),
+                // 菜单刚关闭，补一次同步即可（sync 自己判断要不要重建）。
+                TrayMsg::Resync => {}
+            }
+        }
+    }
+
+    /// 把当前状态同步给菜单栏菜单。
+    fn sync_tray(&self) {
+        let toggle_label = match self.phase {
+            Phase::Off | Phase::Failed(_) => "连接",
+            Phase::Starting => "正在开启…",
+            Phase::On | Phase::StopFailed => "断开连接",
+            Phase::Stopping => "正在断开…",
+        };
+        tray::sync(&TrayModel {
+            names: self.nodes.iter().map(|node| node.name.clone()).collect(),
+            selected: self.selected,
+            toggle_label: toggle_label.to_owned(),
+            toggle_enabled: !self.nodes.is_empty() && self.phase != Phase::Stopping,
+        });
     }
 
     fn select_node(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -183,6 +270,7 @@ impl AppView {
             Phase::Failed(_) => self.phase = Phase::Off,
             _ => {}
         }
+        self.sync_tray();
         cx.notify();
     }
 
@@ -192,6 +280,7 @@ impl AppView {
         let busy = matches!(self.phase, Phase::Starting | Phase::Stopping);
         self.phase = if on { Phase::Starting } else { Phase::Stopping };
         self.animate_to(if on { 0.5 } else { 0. }, cx);
+        self.sync_tray();
         cx.notify();
         if busy {
             self.pending_change = true;
@@ -243,6 +332,7 @@ impl AppView {
                     },
                     cx,
                 );
+                this.sync_tray();
                 cx.notify();
             });
         })

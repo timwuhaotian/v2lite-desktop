@@ -17,6 +17,13 @@ v2lite-runtime.workspace = true
 anyhow.workspace = true
 env_logger.workspace = true
 log.workspace = true
+serde.workspace = true
+toml = "1"
+futures = "0.3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc = "0.2"
+cocoa = "0.26"
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3.0"

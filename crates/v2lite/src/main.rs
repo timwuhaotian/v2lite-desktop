@@ -6,6 +6,12 @@ mod glass;
 mod import;
 mod menu;
 mod theme;
+#[cfg(target_os = "macos")]
+mod tray;
+#[cfg(not(target_os = "macos"))]
+#[path = "tray_stub.rs"]
+mod tray;
+mod update;
 
 use gpui::{
     Application, Bounds, TitlebarOptions, WindowBackgroundAppearance, WindowBounds, WindowOptions,
@@ -27,6 +33,7 @@ fn main() {
         .with_assets(assets::Assets)
         .run(|cx: &mut gpui::App| {
             menu::install(cx);
+            update::init(cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,

@@ -387,6 +387,7 @@ impl Render for AppView {
             .on_action(|_: &menu::Close, w, _| w.remove_window())
             .on_action(menu::help)
             .on_action(menu::about)
+            .on_action(menu::check_update)
             .on_action(cx.listener(|this, _: &import::Paste, w, cx| this.paste(w, cx)))
             .when(self.sheet.is_none(), |s| {
                 s.on_action(cx.listener(|this, _: &menu::Toggle, w, cx| this.toggle_power(w, cx)))

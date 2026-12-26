@@ -4849,20 +4849,25 @@ dependencies = [
 
 [[package]]
 name = "v2lite"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
+ "cocoa",
  "embed-resource",
  "env_logger",
+ "futures",
  "gpui",
  "log",
+ "objc",
+ "serde",
+ "toml 1.2.3+spec-1.1.0",
  "v2lite-link",
  "v2lite-runtime",
 ]
 
 [[package]]
 name = "v2lite-link"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "base64",
@@ -4873,7 +4878,7 @@ dependencies = [
 
 [[package]]
 name = "v2lite-runtime"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "log",
  "serde",
