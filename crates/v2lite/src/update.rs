@@ -323,9 +323,18 @@ fn stage(manifest: &Manifest, dir: &Path) -> Result<PathBuf, String> {
     Ok(app)
 }
 
-/// 用 `staged` 换掉 `bundle`：先复制到它旁边，再两次改名，`bundle` 不会缺了或半写，失败时旧包
-/// 原样留着。运行中的应用继续用它已加载的代码。
-fn install(staged: &Path, bundle: &Path) -> Result<(), String> {
+/// 用 `staged` 换掉 `bundle`：先复制到旁边的 `.new`、校验复制后的 `.new`，再两次改名换包，
+/// 全程不动唯一备份。失败时原包留在原位（或完整躺在 `.old`），运行中的应用不受影响。
+fn install_checked<F, R>(
+    staged: &Path,
+    bundle: &Path,
+    verify_new: F,
+    rename: R,
+) -> Result<(), String>
+where
+    F: Fn(&Path) -> Result<(), String>,
+    R: Fn(&Path, &Path) -> std::io::Result<()>,
+{
     let (Some(parent), Some(name)) = (bundle.parent(), bundle.file_name()) else {
         return Err(format!("{}: not an app", bundle.display()));
     };
@@ -335,18 +344,48 @@ fn install(staged: &Path, bundle: &Path) -> Result<(), String> {
     for leftover in [&new, &old] {
         let _ = fs::remove_dir_all(leftover);
     }
-    run("/usr/bin/ditto", &[staged.as_os_str(), new.as_os_str()])?;
-    if let Err(err) = fs::rename(bundle, &old) {
+    if let Err(err) = run("/usr/bin/ditto", &[staged.as_os_str(), new.as_os_str()]) {
+        let _ = fs::remove_dir_all(&new);
+        return Err(err);
+    }
+    // 先校验复制出来的新包本身；不过关直接删新副本，绝不动原包。
+    if let Err(err) = verify_new(&new) {
+        let _ = fs::remove_dir_all(&new);
+        return Err(format!("copied update failed verification: {err}"));
+    }
+    if let Err(err) = rename(bundle, &old) {
         let _ = fs::remove_dir_all(&new);
         return Err(format!("{}: {err}", bundle.display()));
     }
-    if let Err(err) = fs::rename(&new, bundle) {
-        let _ = fs::rename(&old, bundle);
-        let _ = fs::remove_dir_all(&new);
+    if let Err(err) = rename(&new, bundle) {
+        match rename(&old, bundle) {
+            Ok(()) => {
+                // 原包已回到原位；`.new` 只是没换进去的新副本，可以清掉。
+                let _ = fs::remove_dir_all(&new);
+            }
+            Err(restore_err) => {
+                // `.old` 此刻是唯一一份完整的旧包，绝不删它；`.new` 也留着供人工恢复。
+                log::error!(
+                    "swap failed and restoring backup failed: original app is at {} ({restore_err}); new copy kept at {} ({err})",
+                    old.display(),
+                    new.display(),
+                );
+                return Err(format!(
+                    "换包失败且恢复原包失败，旧包完整备份在 {}：{err}",
+                    old.display()
+                ));
+            }
+        }
         return Err(format!("{}: {err}", bundle.display()));
     }
+    // 新包已在原位，这时删旧包备份才是安全的。
     let _ = fs::remove_dir_all(&old);
     Ok(())
+}
+
+#[cfg(test)]
+fn install(staged: &Path, bundle: &Path) -> Result<(), String> {
+    install_checked(staged, bundle, |_| Ok(()), |from, to| fs::rename(from, to))
 }
 
 /// v2lite 能否在 `dir` 里建文件——换包需要这个权限。
@@ -618,11 +657,17 @@ fn install_on_quit(cx: &mut App) {
 /// 安装前再验一次暂存包（防止暂存期间缓存里的包被篡改或替换），过了才原子换包。
 /// 失败时不动磁盘上的应用包，并返回 `false`。
 fn install_ready(staged: &Path, version: &str, bundle: &Path) -> bool {
+    // 先验暂存包本体；换包前还会再验复制出来的 `.new`。
     if let Err(err) = verify(staged, version) {
         log::error!("staged update failed re-verification before install: {err}");
         return false;
     }
-    if let Err(err) = install(staged, bundle) {
+    if let Err(err) = install_checked(
+        staged,
+        bundle,
+        |app| verify(app, version),
+        |from, to| fs::rename(from, to),
+    ) {
         log::error!("installing v2lite {version}: {err}");
         return false;
     }
@@ -985,6 +1030,125 @@ mod tests {
         let _ = fs::set_permissions(&apps, fs::Permissions::from_mode(0o755));
         assert!(res.is_err(), "只读目录下换包应当失败");
         assert_eq!(fake_app_version(&bundle), "old-content");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_should_verify_copied_new_bundle_before_moving_old() {
+        use std::cell::RefCell;
+        let dir = scratch("verify-copied");
+        let apps = dir.join("apps");
+        let bundle = apps.join("v2lite.app");
+        let staged = dir.join("cache").join("v2lite.app");
+        fake_app(&bundle, "old-content");
+        fake_app(&staged, "new-content");
+        let seen: RefCell<Vec<PathBuf>> = RefCell::new(Vec::new());
+        let res = install_checked(
+            &staged,
+            &bundle,
+            |copied: &Path| {
+                seen.borrow_mut().push(copied.to_path_buf());
+                Err("injected check failure".to_owned())
+            },
+            |from: &Path, to: &Path| fs::rename(from, to),
+        );
+        assert!(res.is_err(), "复制后校验失败应当报错");
+        assert_eq!(
+            seen.borrow().as_slice(),
+            &[apps.join(".v2lite.app.new")],
+            "校验的应是复制后的新包"
+        );
+        assert_eq!(fake_app_version(&bundle), "old-content", "原包绝不能被挪动");
+        let left: Vec<_> = fs::read_dir(&apps)
+            .unwrap_or_else(|e| panic!("读目录失败: {e}"))
+            .map(|e| e.map(|e| e.file_name()))
+            .collect::<Result<_, _>>()
+            .unwrap_or_else(|e| panic!("读目录失败: {e}"));
+        assert_eq!(
+            left,
+            vec![std::ffi::OsString::from("v2lite.app")],
+            "不该留下 .new/.old 残留"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_should_restore_old_bundle_when_new_rename_fails() {
+        let dir = scratch("rollback-restore");
+        let apps = dir.join("apps");
+        let bundle = apps.join("v2lite.app");
+        let staged = dir.join("cache").join("v2lite.app");
+        fake_app(&bundle, "old-content");
+        fake_app(&staged, "new-content");
+        let res = install_checked(
+            &staged,
+            &bundle,
+            |_| Ok(()),
+            |from: &Path, to: &Path| {
+                if from.file_name().is_some_and(|n| n == ".v2lite.app.new") {
+                    return Err(std::io::Error::other("injected new rename failure"));
+                }
+                fs::rename(from, to)
+            },
+        );
+        assert!(res.is_err(), "新包改名失败应返回错误");
+        assert_eq!(
+            fake_app_version(&bundle),
+            "old-content",
+            "旧包应被完整改回原位"
+        );
+        let mut left: Vec<_> = fs::read_dir(&apps)
+            .unwrap_or_else(|e| panic!("读目录失败: {e}"))
+            .map(|e| e.map(|e| e.file_name()))
+            .collect::<Result<_, _>>()
+            .unwrap_or_else(|e| panic!("读目录失败: {e}"));
+        left.sort();
+        assert_eq!(
+            left,
+            vec![std::ffi::OsString::from("v2lite.app")],
+            "恢复成功后不该留下 .old/.new"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_should_keep_the_only_backup_when_restore_also_fails() {
+        let dir = scratch("rollback-preserve-backup");
+        let apps = dir.join("apps");
+        let bundle = apps.join("v2lite.app");
+        let staged = dir.join("cache").join("v2lite.app");
+        let old = apps.join(".v2lite.app.old");
+        fake_app(&bundle, "old-content");
+        fake_app(&staged, "new-content");
+        let res = install_checked(
+            &staged,
+            &bundle,
+            |_| Ok(()),
+            |from: &Path, to: &Path| {
+                let name = from
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                if name == ".v2lite.app.new" || name == ".v2lite.app.old" {
+                    return Err(std::io::Error::other("injected rename failure"));
+                }
+                fs::rename(from, to)
+            },
+        );
+        assert!(res.is_err(), "两次改名都失败应报错");
+        assert!(!bundle.exists(), "本测试场景原包已移到 .old");
+        assert_eq!(
+            fake_app_version(&old),
+            "old-content",
+            "恢复失败时 .old 是唯一备份，绝不能被删除或改动"
+        );
+        assert!(
+            apps.join(".v2lite.app.new").exists(),
+            "备份未恢复时也不删新副本"
+        );
+        match res {
+            Err(err) => assert!(err.contains(".v2lite.app.old"), "报错应告知备份路径: {err}"),
+            Ok(()) => panic!("应当报错"),
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 }
