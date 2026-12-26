@@ -62,6 +62,10 @@ pub fn install(cx: &mut App) {
             items: vec![
                 MenuItem::action("关于 v2lite", About),
                 MenuItem::separator(),
+                #[cfg(target_os = "macos")]
+                MenuItem::action("检查更新…", CheckUpdate),
+                #[cfg(target_os = "macos")]
+                MenuItem::separator(),
                 MenuItem::os_submenu("服务", SystemMenuType::Services),
                 MenuItem::separator(),
                 MenuItem::action("隐藏 v2lite", Hide),
@@ -77,7 +81,6 @@ pub fn install(cx: &mut App) {
                 MenuItem::action("切换连接", Toggle),
                 MenuItem::separator(),
                 MenuItem::action("粘贴配置…", OpenImport),
-                MenuItem::action("检查更新…", CheckUpdate),
             ],
         },
         Menu {
@@ -109,7 +112,10 @@ pub fn about(_: &About, window: &mut Window, cx: &mut App) {
 }
 
 pub fn check_update(_: &CheckUpdate, window: &mut Window, cx: &mut App) {
+    #[cfg(target_os = "macos")]
     crate::update::check_from_menu(window, cx);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (window, cx);
 }
 
 pub fn help(_: &Help, window: &mut Window, cx: &mut App) {

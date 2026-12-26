@@ -214,7 +214,6 @@ unsafe fn build_menu(item: &TrayItem, model: &TrayModel) {
 
         let _: () = msg_send![item.status_item, setMenu: menu];
         let _: () = msg_send![menu, release];
-        refresh(item);
     }
 }
 

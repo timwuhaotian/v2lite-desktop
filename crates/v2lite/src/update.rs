@@ -33,6 +33,8 @@ const POLL: Duration = Duration::from_millis(100);
 const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 /// 发布用的 Developer ID 团队号。自动更新只认这个团队签出、并经 Apple 公证的包。
 const TEAM_ID: &str = "43VLF3KTFZ";
+/// 本应用的 Bundle ID。自动更新只安装这个标识的包，防止错装别的应用。
+const BUNDLE_ID: &str = "com.v2lite.app";
 
 /// `releases/latest.toml`：本次发布的版本号、下载地址和 zip 的 SHA-256。
 #[derive(Debug, Deserialize, PartialEq, Eq)]
@@ -205,6 +207,19 @@ fn bundle_version(app: &Path) -> Result<String, String> {
     )
 }
 
+/// `app` 的 Info.plist 里的 Bundle ID。
+fn bundle_id(app: &Path) -> Result<String, String> {
+    let plist = app.join("Contents/Info.plist");
+    run(
+        "/usr/libexec/PlistBuddy",
+        &[
+            "-c".as_ref(),
+            "Print :CFBundleIdentifier".as_ref(),
+            plist.as_os_str(),
+        ],
+    )
+}
+
 /// 把 `bundle` 注册进 `LaunchServices`，并碰一下修改时间让系统重读。`install` 的改名换包绕过
 /// 了访达，不这样做系统会一直用旧记录——旧版本号，通知里也是旧图标。尽力而为：走到这里更新
 /// 本身已经成功。
@@ -228,15 +243,20 @@ fn unregister(app: &Path) {
     }
 }
 
-/// 核对 `app` 是清单里的 `version`、由发布团队签名（Developer ID）并经 Apple 公证。
+/// 核对 `app` 是清单里的 `version`、Bundle ID 是 `com.v2lite.app`、由发布团队签名（Developer ID）并经 Apple 公证。
 /// 不满足任何一条就拒绝，ad-hoc 包不会走到安装那一步。
 fn verify(app: &Path, version: &str) -> Result<(), String> {
     let shown = bundle_version(app)?;
     if shown != version {
         return Err(format!("the download is v2lite {shown}, not {version}"));
     }
-    let requirement =
-        format!("=anchor apple generic and certificate leaf[subject.OU] = \"{TEAM_ID}\"");
+    let id = bundle_id(app)?;
+    if id != BUNDLE_ID {
+        return Err(format!("the download's bundle id is {id}, not {BUNDLE_ID}"));
+    }
+    let requirement = format!(
+        "=anchor apple generic and identifier \"{BUNDLE_ID}\" and certificate leaf[subject.OU] = \"{TEAM_ID}\""
+    );
     run(
         "/usr/bin/codesign",
         &[
@@ -578,20 +598,36 @@ fn install_on_quit(cx: &mut App) {
             on_disk.unwrap_or_default(),
             ready.version
         );
-    } else if let Err(err) = install(&ready.app, &ready.bundle) {
-        log::error!("installing v2lite {}: {err}", ready.version);
-        return;
     } else {
-        register_bundle(&ready.bundle);
-    }
-    // 防止注册落在暂存副本自己那次之后，再删一遍。
-    unregister(&ready.app);
-    if let Some(dir) = ready.app.parent() {
-        let _ = fs::remove_dir_all(dir);
+        let installed = install_ready(&ready.app, &ready.version, &ready.bundle);
+        // 防止注册落在暂存副本自己那次之后，再删一遍。
+        unregister(&ready.app);
+        if let Some(dir) = ready.app.parent() {
+            let _ = fs::remove_dir_all(dir);
+        }
+        if !installed {
+            // 换包没成功就保留磁盘上的现状；磁盘上若已是手工装的新版，也不拿旧状态覆盖它。
+            log::warn!("update to v2lite {} was not installed", ready.version);
+        }
     }
     if reopen {
         open_after_exit(&ready.bundle);
     }
+}
+
+/// 安装前再验一次暂存包（防止暂存期间缓存里的包被篡改或替换），过了才原子换包。
+/// 失败时不动磁盘上的应用包，并返回 `false`。
+fn install_ready(staged: &Path, version: &str, bundle: &Path) -> bool {
+    if let Err(err) = verify(staged, version) {
+        log::error!("staged update failed re-verification before install: {err}");
+        return false;
+    }
+    if let Err(err) = install(staged, bundle) {
+        log::error!("installing v2lite {version}: {err}");
+        return false;
+    }
+    register_bundle(bundle);
+    true
 }
 
 /// 本进程退出后重新打开 `bundle`：`sh` 等本进程的 pid 消失，再 `open`。独立进程组：关掉启动
@@ -856,6 +892,99 @@ mod tests {
         .unwrap_or_else(|e| panic!("ad-hoc 签名失败: {e}"));
         assert!(verify(&app, "9.9.9").is_err(), "ad-hoc 包必须拒绝");
         assert!(verify(&app, "9.9.8").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn write_plist(app: &Path, version: &str, id: &str) {
+        let text = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>CFBundleShortVersionString</key><string>{version}</string><key>CFBundleIdentifier</key><string>{id}</string></dict></plist>\n"
+        );
+        if let Err(err) = fs::write(app.join("Contents/Info.plist"), text.as_bytes()) {
+            panic!("写 Info.plist 失败: {err}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn ad_hoc_sign(app: &Path) {
+        if let Err(err) = run(
+            "/usr/bin/codesign",
+            &[
+                "--force".as_ref(),
+                "--deep".as_ref(),
+                "--sign".as_ref(),
+                "-".as_ref(),
+                app.as_os_str(),
+            ],
+        ) {
+            panic!("ad-hoc 签名失败: {err}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn verify_should_reject_a_wrong_bundle_id() {
+        let dir = scratch("wrong-id");
+        let app = dir.join("v2lite.app");
+        fake_app(&app, "9.9.9");
+        write_plist(&app, "9.9.9", "com.example.other");
+        ad_hoc_sign(&app);
+        match verify(&app, "9.9.9") {
+            Ok(()) => panic!("错误 Bundle ID 不该通过校验"),
+            Err(err) => assert!(err.contains("bundle id"), "unexpected error: {err}"),
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn install_ready_should_keep_current_app_when_staged_fails_reverification() {
+        let dir = scratch("reverify-fail");
+        let apps = dir.join("apps");
+        let bundle = apps.join("v2lite.app");
+        let staged = dir.join("cache").join("v2lite.app");
+        fake_app(&bundle, "current-app");
+        fake_app(&staged, "tampered-staged");
+        write_plist(&bundle, "0.2.1", BUNDLE_ID);
+        write_plist(&staged, "9.9.9", BUNDLE_ID);
+
+        assert!(
+            !install_ready(&staged, "9.9.9", &bundle),
+            "未通过重验绝不能换包"
+        );
+        assert_eq!(fake_app_version(&bundle), "current-app");
+        let left: Vec<_> = fs::read_dir(&apps)
+            .unwrap_or_else(|e| panic!("读目录失败: {e}"))
+            .map(|e| e.map(|e| e.file_name()))
+            .collect::<Result<_, _>>()
+            .unwrap_or_else(|e| panic!("读目录失败: {e}"));
+        assert_eq!(
+            left,
+            vec![std::ffi::OsString::from("v2lite.app")],
+            "目录里不该有换包残留"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn install_should_keep_old_bundle_when_staging_copy_fails() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = scratch("install-fail");
+        let apps = dir.join("apps");
+        let bundle = apps.join("v2lite.app");
+        let staged = dir.join("cache").join("v2lite.app");
+        fake_app(&bundle, "old-content");
+        fake_app(&staged, "new-content");
+        // 父目录只读：换包前的复制阶段就失败，原包必须原封不动。
+        let ro = fs::Permissions::from_mode(0o555);
+        if let Err(err) = fs::set_permissions(&apps, ro) {
+            panic!("设只读失败: {err}");
+        }
+        let res = install(&staged, &bundle);
+        let _ = fs::set_permissions(&apps, fs::Permissions::from_mode(0o755));
+        assert!(res.is_err(), "只读目录下换包应当失败");
+        assert_eq!(fake_app_version(&bundle), "old-content");
         let _ = fs::remove_dir_all(&dir);
     }
 }

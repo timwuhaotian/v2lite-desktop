@@ -11,6 +11,7 @@ mod tray;
 #[cfg(not(target_os = "macos"))]
 #[path = "tray_stub.rs"]
 mod tray;
+#[cfg(target_os = "macos")]
 mod update;
 
 use gpui::{
@@ -33,6 +34,7 @@ fn main() {
         .with_assets(assets::Assets)
         .run(|cx: &mut gpui::App| {
             menu::install(cx);
+            #[cfg(target_os = "macos")]
             update::init(cx);
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
